@@ -14,7 +14,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -302,6 +301,31 @@ type errorEnvelope struct {
 	Code    string `json:"code"`
 }
 
+// sentinelForStatus maps an HTTP status code to the package-level sentinel
+// callers can match with [errors.Is]. Returns nil when no dedicated sentinel
+// applies (the raw [*APIError] is still returned so callers can switch on
+// StatusCode directly).
+func sentinelForStatus(status int) error {
+	switch {
+	case status == http.StatusUnauthorized:
+		return ErrUnauthorized
+	case status == http.StatusPaymentRequired:
+		return ErrInsufficientCredits
+	case status == http.StatusForbidden:
+		return ErrForbidden
+	case status == http.StatusNotFound:
+		return ErrNotFound
+	case status == http.StatusRequestTimeout, status == http.StatusGatewayTimeout:
+		return ErrTimeout
+	case status == http.StatusTooManyRequests:
+		return ErrRateLimited
+	case status >= 500:
+		return ErrServerError
+	default:
+		return nil
+	}
+}
+
 func mapError(status int, body []byte) error {
 	env := errorEnvelope{}
 	_ = json.Unmarshal(body, &env)
@@ -311,27 +335,10 @@ func mapError(status int, body []byte) error {
 		Code:       env.Code,
 		Message:    env.Error,
 		Body:       string(body),
+		sentinel:   sentinelForStatus(status),
 	}
 	if apiErr.Message == "" {
 		apiErr.Message = strings.TrimSpace(string(body))
 	}
-
-	switch {
-	case status == http.StatusUnauthorized:
-		return errors.Join(ErrUnauthorized, apiErr)
-	case status == http.StatusPaymentRequired:
-		return errors.Join(ErrInsufficientCredits, apiErr)
-	case status == http.StatusForbidden:
-		return errors.Join(ErrForbidden, apiErr)
-	case status == http.StatusNotFound:
-		return errors.Join(ErrNotFound, apiErr)
-	case status == http.StatusRequestTimeout, status == http.StatusGatewayTimeout:
-		return errors.Join(ErrTimeout, apiErr)
-	case status == http.StatusTooManyRequests:
-		return errors.Join(ErrRateLimited, apiErr)
-	case status >= 500:
-		return errors.Join(ErrServerError, apiErr)
-	default:
-		return apiErr
-	}
+	return apiErr
 }
